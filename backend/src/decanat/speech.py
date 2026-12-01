@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from decanat.config import SettingsStore
+from decanat.tts_text import normalize_for_tts
 
 
 @dataclass
@@ -199,7 +200,7 @@ class LocalSpeech:
                     if cancelled.is_set():
                         break
                     audio = self._tts.apply_tts(
-                        text=fragment.replace("№", " номер "),
+                        text=normalize_for_tts(fragment),
                         speaker=self.settings.value.silero_speaker,
                         sample_rate=48000,
                     )

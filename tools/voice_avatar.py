@@ -2,46 +2,66 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import math
 import time
 import tkinter as tk
 from itertools import combinations
 
 SIZE = 418
 COLUMNS = 8
-STANDING = 88
+STANDING = 96
+RISE_FRAMES = tuple(range(STANDING + 1))
+SIT_FRAMES = (0, *range(2 * STANDING - 1, STANDING, -1), STANDING)
 EXPRESSION_PAIRS = tuple(combinations(range(4), 2))
-FRAME_COUNT = STANDING + 4 + 3 * len(EXPRESSION_PAIRS)
-RISE_SECONDS = 1.92
-SIT_SECONDS = 1.84
+EXPRESSION_FRAMES = (STANDING, *range(2 * STANDING, 2 * STANDING + 3))
+TRANSITIONS_START = 2 * STANDING + 3
+FRAME_COUNT = TRANSITIONS_START + 3 * len(EXPRESSION_PAIRS)
+RISE_SECONDS = 2.48
+SIT_SECONDS = 2.38
+
+
+def motion_durations(atlas_path):
+    """Read the timing generated for this atlas, with defaults for older atlases."""
+    manifest = atlas_path.with_suffix(".json")
+    try:
+        settings = json.loads(manifest.read_text(encoding="utf-8"))
+        with atlas_path.open("rb") as atlas:
+            digest = hashlib.file_digest(atlas, "sha256").hexdigest()
+        durations = float(settings["rise_seconds"]), float(settings["sit_seconds"])
+        if settings["atlas_sha256"] == digest and all(t > 0 and math.isfinite(t) for t in durations):
+            return durations
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    return RISE_SECONDS, SIT_SECONDS
 
 
 def expression_index(previous, current, progress):
     quarter = round(min(1, progress) * 4)
     if quarter == 0:
-        return STANDING + previous
+        return EXPRESSION_FRAMES[previous]
     if previous == current or quarter == 4:
-        return STANDING + current
+        return EXPRESSION_FRAMES[current]
     first, second = sorted((previous, current))
     if previous == second:
         quarter = 4 - quarter
     pair = EXPRESSION_PAIRS.index((first, second))
-    return STANDING + 4 + pair * 3 + quarter - 1
+    return TRANSITIONS_START + pair * 3 + quarter - 1
 
 
 class VoiceAvatar(tk.Label):
     def __init__(self, parent, atlas_path):
         super().__init__(parent, bg="#e8d4ad", borderwidth=0)
-        atlas = tk.PhotoImage(master=self, file=str(atlas_path))
+        self.atlas = tk.PhotoImage(master=self, file=str(atlas_path))
         rows = (FRAME_COUNT + COLUMNS - 1) // COLUMNS
-        if atlas.width() != COLUMNS * SIZE or atlas.height() != rows * SIZE:
+        if self.atlas.width() != COLUMNS * SIZE or self.atlas.height() != rows * SIZE:
             raise ValueError("Invalid dimensions for the 2D avatar atlas")
-        self.frames = []
-        for index in range(FRAME_COUNT):
-            x, y = (index % COLUMNS) * SIZE, (index // COLUMNS) * SIZE
-            frame = tk.PhotoImage(master=self, width=SIZE, height=SIZE)
-            self.tk.call(frame, "copy", atlas, "-from", x, y, x + SIZE, y + SIZE)
-            self.frames.append(frame)
+        self.picture = tk.PhotoImage(master=self, width=SIZE, height=SIZE)
+        self.config(image=self.picture)
+        self.rise_seconds, self.sit_seconds = motion_durations(atlas_path)
         self.position = 0.0
+        self.clip = RISE_FRAMES
         self.motion = None
         self.track = None
         self.playback = None
@@ -51,7 +71,8 @@ class VoiceAvatar(tk.Label):
 
     def _show(self, index):
         if index != self.shown:
-            self.config(image=self.frames[index])
+            x, y = (index % COLUMNS) * SIZE, (index // COLUMNS) * SIZE
+            self.tk.call(self.picture, "copy", self.atlas, "-from", x, y, x + SIZE, y + SIZE)
             self.shown = index
 
     def _position(self, now):
@@ -59,20 +80,21 @@ class VoiceAvatar(tk.Label):
             return self.position
         origin, target, start, duration, _ = self.motion
         fraction = min(1, (now - start) / duration)
-        # Ease in and out while remaining reversible at the current pose.
-        smooth = fraction * fraction * (3 - 2 * fraction)
-        return origin + (target - origin) * smooth
+        # The rendered clips already contain the easing and timing of each pose.
+        return origin + (target - origin) * fraction
 
     def move(self, standing, on_complete):
         now = time.monotonic()
         self.position = self._position(now)
+        if self.motion is None:
+            self.clip = RISE_FRAMES if standing else SIT_FRAMES
         self.stop_speech()
         target = STANDING if standing else 0
         if self.position == target:
             self.motion = None
             on_complete()
             return
-        duration = (RISE_SECONDS if standing else SIT_SECONDS) * abs(target - self.position) / STANDING
+        duration = (self.rise_seconds if standing else self.sit_seconds) * abs(target - self.position) / STANDING
         self.motion = (self.position, target, now, duration, on_complete)
         self._schedule()
 
@@ -89,11 +111,12 @@ class VoiceAvatar(tk.Label):
         self.track = None
         self.playback = None
         if self.motion is None:
-            self._show(round(self.position))
+            self._show(self.clip[round(self.position)])
 
     def reset(self):
         self.motion = None
         self.position = 0.0
+        self.clip = RISE_FRAMES
         self.stop_speech()
         if self.job is not None:
             self.after_cancel(self.job)
@@ -107,12 +130,11 @@ class VoiceAvatar(tk.Label):
         self.job = None
         now = time.monotonic()
         self.position = self._position(now)
-        index = round(self.position)
+        index = self.clip[round(self.position)]
         if self.motion is not None:
             _, target, start, duration, completed = self.motion
             if now >= start + duration:
                 self.motion = None
-                self._show(target)
                 completed()
         elif self.playback is not None and self.track is not None and index == STANDING:
             _, shapes, step = self.track
@@ -120,7 +142,7 @@ class VoiceAvatar(tk.Label):
             sample = int(elapsed / step)
             if elapsed >= 0 and sample < len(shapes):
                 previous = shapes[sample - 1] if sample else 0
-                progress = (elapsed / step - sample) / .72
+                progress = min(1, (elapsed / step - sample) / .96)
                 index = expression_index(previous, shapes[sample], progress)
             elif sample >= len(shapes):
                 self.stop_speech()

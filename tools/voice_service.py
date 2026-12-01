@@ -31,9 +31,14 @@ def mouth_track(pcm: bytes, sample_rate: int) -> tuple[list[int], float]:
     level = np.sqrt(power)
     reference = max(float(np.percentile(level, 96)), 650.0)
     high_frequency = (np.diff(blocks, axis=1) ** 2).mean(axis=1) / np.maximum(power, 1)
-    shape = np.where(level < max(135.0, reference * .09), 0,
-                     np.where(level < reference * .38, 1,
-                              np.where((high_frequency < .016) & (level < reference * .72), 3, 2)))
+    envelope = np.convolve(np.pad(level, (1, 1), mode="edge"), (.18, .64, .18), mode="valid")
+    silence = level < max(135.0, reference * .09)
+    shape = np.where(silence, 0,
+                     np.where(envelope < reference * .38, 1,
+                              np.where((high_frequency < .016) & (envelope < reference * .72), 3, 2)))
+    # Keep a light articulation through an isolated weak window between voiced sounds.
+    neighbors = (shape[:-2] != 0) & (shape[2:] != 0)
+    shape[1:-1] = np.where((shape[1:-1] == 0) & neighbors, 1, shape[1:-1])
     return shape.tolist(), step / sample_rate
 
 

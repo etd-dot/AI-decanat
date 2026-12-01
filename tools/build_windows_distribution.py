@@ -170,6 +170,9 @@ def build(args):
     if voice_only:
         (output / "desktop/voice").mkdir(parents=True)
         shutil.copy2(ROOT / "desktop/voice/avatar-atlas.png", output / "desktop/voice/avatar-atlas.png")
+        motion_timing = ROOT / "desktop/voice/avatar-atlas.json"
+        if motion_timing.is_file():
+            shutil.copy2(motion_timing, output / "desktop/voice" / motion_timing.name)
     else:
         print("Copying the verified Unreal desktop without debug symbols or authoring tools", flush=True)
         copy_avatar(source_avatar, output / "Avatar")

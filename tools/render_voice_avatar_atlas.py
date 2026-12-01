@@ -1,4 +1,4 @@
-"""Compose the generated office/key poses into the 2D application's sprite atlas.
+"""Render the 2D avatar from one actor texture and a fixed office plate.
 
 Run with NumPy, SciPy and Pillow. Pillow is needed only to author the atlas.
 """
@@ -6,142 +6,98 @@ Run with NumPy, SciPy and Pillow. Pillow is needed only to author the atlas.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 from itertools import combinations
 from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw
-from scipy.interpolate import PchipInterpolator
+from scipy.interpolate import CubicHermiteSpline, PchipInterpolator
 from scipy.ndimage import map_coordinates
-from scipy.spatial import Delaunay
+from voice_avatar import COLUMNS, FRAME_COUNT, SIZE, STANDING
 
 ROOT = Path(__file__).resolve().parents[1]
 ART = ROOT / "assets/source/voice-avatar"
-SIZE = 418
-COLUMNS = 8
-POSE_STEPS = 8
 
-# Landmarks for the original poses and the second set of photographed in-betweens.
-POSES = (
-    (
-        (0, 0, 512, 512), (256, 98), (181, 149), .68,
-        ((253, 37), (205, 76), (302, 75), (256, 98), (216, 126), (293, 124),
-         (258, 131), (257, 159), (225, 178), (288, 175), (155, 201), (366, 203),
-         (119, 329), (408, 328), (229, 388), (322, 390), (258, 289), (151, 455), (390, 454)),
-    ),
-    (
-        (512, 0, 1024, 512), (770, 96), (184, 145), .68,
-        ((766, 31), (716, 71), (816, 72), (770, 96), (727, 123), (809, 122),
-         (771, 129), (770, 156), (739, 176), (800, 176), (678, 172), (864, 176),
-         (634, 318), (913, 317), (663, 449), (891, 451), (772, 274), (678, 461), (865, 461)),
-    ),
-    (
-        (1024, 0, 1536, 512), (1282, 93), (189, 134), .69,
-        ((1277, 24), (1228, 67), (1330, 66), (1282, 93), (1240, 123), (1320, 121),
-         (1285, 128), (1285, 161), (1249, 169), (1319, 165), (1183, 141), (1379, 142),
-         (1137, 303), (1433, 303), (1164, 445), (1401, 447), (1285, 245),
-         (1194, 459), (1360, 459)),
-    ),
-    (
-        (0, 512, 512, 1024), (257, 598), (191, 119), .72,
-        ((252, 536), (211, 571), (303, 570), (257, 598), (221, 621), (294, 623),
-         (260, 630), (260, 654), (231, 676), (287, 669), (151, 654), (356, 654),
-         (114, 799), (404, 798), (143, 904), (369, 907), (257, 759), (167, 971), (357, 972)),
-    ),
-    (
-        (512, 512, 1024, 1024), (768, 580), (194, 103), .75,
-        ((763, 522), (721, 553), (813, 553), (768, 580), (733, 606), (803, 604),
-         (770, 607), (772, 634), (743, 659), (802, 656), (681, 669), (863, 668),
-         (634, 826), (919, 824), (645, 947), (891, 951), (774, 755), (684, 981), (865, 981)),
-    ),
-    (
-        (1024, 512, 1536, 1024), (1278, 575), (195, 86), .76,
-        ((1278, 522), (1235, 550), (1322, 550), (1278, 575), (1246, 601), (1313, 599),
-         (1281, 601), (1281, 626), (1251, 654), (1308, 649), (1199, 666), (1364, 668),
-         (1156, 837), (1414, 833), (1177, 960), (1391, 958), (1283, 764),
-         (1196, 989), (1366, 989)),
-    ),
-)
+# The last cutout in poses-v2.png is the single source for the whole body.
+ACTOR_BOX = (1024, 512, 1536, 1024)
+ACTOR_ANCHOR = np.array((1278, 575))
+ACTOR_POSITION = np.array((195, 86))
+ACTOR_SCALE = .76
+SHOULDER_LIMIT = 177
+DESK_LIMIT = 359
 
-BETWEEN_POSES = (
-    (
-        (0, 0, 512, 512), (286, 115), (183, 147), .67,
-        ((283, 45), (235, 81), (333, 80), (286, 115), (249, 142), (323, 140),
-         (289, 152), (290, 180), (257, 188), (319, 185), (170, 204), (375, 206),
-         (107, 345), (420, 349), (235, 349), (360, 383), (280, 294), (156, 461), (375, 459)),
-    ),
-    (
-        (512, 0, 1024, 512), (774, 128), (186, 139), .68,
-        ((768, 53), (719, 91), (821, 91), (774, 128), (734, 149), (811, 147),
-         (778, 165), (780, 192), (745, 204), (809, 198), (670, 199), (874, 199),
-         (591, 317), (942, 326), (635, 417), (880, 424), (771, 285), (698, 460), (852, 460)),
-    ),
-    (
-        (1024, 0, 1536, 512), (1265, 112), (190, 127), .71,
-        ((1262, 36), (1211, 76), (1320, 80), (1265, 112), (1227, 144), (1307, 142),
-         (1270, 149), (1272, 183), (1235, 197), (1308, 191), (1150, 168), (1397, 168),
-         (1100, 296), (1455, 296), (1131, 453), (1401, 449), (1266, 248), (1194, 465), (1370, 463)),
-    ),
-    (
-        (0, 512, 512, 1024), (256, 590), (192, 112), .73,
-        ((249, 520), (204, 553), (302, 554), (256, 590), (220, 620), (294, 616),
-         (258, 627), (261, 650), (223, 670), (291, 667), (141, 669), (378, 650),
-         (90, 784), (435, 769), (132, 910), (391, 885), (254, 751), (156, 987), (351, 987)),
-    ),
-    (
-        (512, 512, 1024, 1024), (756, 571), (194, 96), .75,
-        ((753, 510), (707, 542), (799, 543), (756, 571), (720, 597), (789, 596),
-         (759, 606), (762, 630), (729, 651), (790, 648), (657, 670), (857, 663),
-         (605, 809), (930, 796), (641, 949), (900, 937), (774, 753), (684, 983), (866, 983)),
-    ),
-    (
-        (1024, 512, 1536, 1024), (1268, 569), (195, 91), .76,
-        ((1264, 509), (1222, 541), (1310, 539), (1268, 569), (1235, 599), (1304, 594),
-         (1269, 602), (1271, 629), (1244, 652), (1302, 644), (1179, 674), (1360, 670),
-         (1139, 824), (1422, 821), (1156, 955), (1397, 951), (1280, 756), (1204, 989), (1366, 989)),
-    ),
-)
+# Median traces of five repetitions in Telkom University's CC0 sit-to-stand
+# data, normalized to the seated and standing poses. Give the lift and descent
+# more screen time than in the source exercise so they read clearly at kiosk size.
+MOTION_SECONDS = (2.24, 2.14)
+RISE_TIMES = (0, .07, .13, .19, .30, .43, .57, .70, .79, .85, .90, .95, 1)
+RISE_LIFT = (0, 0, 0, 0, .082, .343, .633, .844, .945, .968, .977, .993, 1)
+RISE_LEAN = (0, .123, .411, .701, .823, .900, .781, .614, .393, .188, .054, 0, 0)
+SIT_TIMES = (0, .08, .18, .30, .44, .57, .69, .79, .86, .90, .93, .96, 1)
+SIT_DROP = (0, .011, .100, .276, .485, .679, .846, .945, .978, .996, 1, 1, 1)
+SIT_LEAN = (0, .123, .404, .724, .970, 1.047, .881, .684, .511, .306, .149, .039, 0)
 
 
-def pose_layer(sheet, definition):
-    box, anchor, position, scale, marks = definition
-    crop = sheet.crop(box)
-    sprite = crop.resize(tuple(round(size * scale) for size in crop.size), Image.Resampling.LANCZOS)
-    origin = np.asarray(position) - (np.asarray(anchor) - box[:2]) * scale
+def actor_layer(sheet):
+    crop = sheet.crop(ACTOR_BOX)
+    sprite = crop.resize(
+        tuple(round(size * ACTOR_SCALE) for size in crop.size),
+        Image.Resampling.LANCZOS,
+    )
+    origin = ACTOR_POSITION - (ACTOR_ANCHOR - ACTOR_BOX[:2]) * ACTOR_SCALE
     layer = Image.new("RGBA", (SIZE, SIZE))
     layer.paste(sprite, tuple(np.rint(origin).astype(int)))
-    # Fixed canvas corners keep unused areas of the interpolated mesh transparent.
-    bounds = ((0, 0), (SIZE - 1, 0), (0, SIZE - 1), (SIZE - 1, SIZE - 1))
-    points = (np.asarray(marks) - anchor) * scale + position
-    return np.asarray(layer, dtype=np.float32), np.vstack((bounds, points))
+    return layer
 
 
-def morph(left, right, grid, target, mix):
-    first, a = left
-    last, b = right
-    mesh = Delaunay(target)
-    triangles = mesh.find_simplex(grid)
-    transform = mesh.transform[triangles]
-    fraction = np.einsum("nij,nj->ni", transform[:, :2], grid - transform[:, 2])
-    barycenter = np.column_stack((fraction, 1 - fraction.sum(axis=1)))
+def smoothstep(t):
+    return t * t * (3 - 2 * t)
 
-    def warp(layer, points):
-        xy = np.einsum("ni,nij->nj", barycenter, points[mesh.simplices[triangles]])
-        # Premultiplied RGB keeps the translucent silhouette edges clean.
-        premultiplied = layer.copy()
-        premultiplied[:, :, :3] *= layer[:, :, 3:] / 255
-        return np.column_stack([
-            map_coordinates(premultiplied[:, :, c], xy[:, ::-1].T, order=1, mode="nearest")
+
+class ActorRig:
+    def __init__(self, layer):
+        self.texture = np.asarray(layer, dtype=np.float32).copy()
+        self.texture[:, :, :3] *= self.texture[:, :, 3:] / 255
+        self.axes = np.arange(SIZE, dtype=np.float32)
+        self.horizontal, self.vertical = np.meshgrid(self.axes, self.axes)
+        self.lower_body = smoothstep(np.clip(
+            (self.axes - SHOULDER_LIMIT) / (DESK_LIMIT - SHOULDER_LIMIT), 0, 1
+        ))
+
+    def render(self, seated, lean):
+        # Rotate and move the head and shoulders as a unit around the hips.
+        # The slight enlargement approximates leaning towards the fixed camera.
+        angle, scale = .028 * lean, 1 + .044 * lean
+        cosine, sine = np.cos(angle) / scale, np.sin(angle) / scale
+        dx, dy = self.horizontal - ACTOR_POSITION[0], self.vertical - 321
+        laid_x = cosine * dx + sine * dy + ACTOR_POSITION[0]
+        laid_y = -sine * dx + cosine * dy + 321
+        x, y = -6 * seated, 59 * seated + 13 * lean
+        target_rows = self.axes + y * (1 - self.lower_body)
+        source_y = np.interp(laid_y, target_rows, self.axes, left=-2, right=SIZE + 1)
+        bend = np.interp(source_y, self.axes, self.lower_body)
+        width = 1 - (.07 * seated + .035 * lean) * bend
+        centered = laid_x - ACTOR_POSITION[0]
+        elbows = np.clip(centered / 88, -1, 1) * bend * (8 * lean + 4 * seated)
+        source_x = (centered - x * (1 - bend) + elbows) / width + ACTOR_POSITION[0]
+        layer = np.stack([
+            map_coordinates(self.texture[:, :, c], (source_y, source_x),
+                            order=1, mode="constant", cval=0)
             for c in range(4)
-        ]).reshape(SIZE, SIZE, 4)
+        ], axis=2)
+        layer[:, :, :3] *= 255 / np.maximum(layer[:, :, 3:], 1)
+        return Image.fromarray(np.rint(layer).clip(0, 255).astype(np.uint8))
 
-    blend = mix * mix * (3 - 2 * mix)
-    result = (1 - blend) * warp(first, a) + blend * warp(last, b)
-    alpha = result[:, :, 3:]
-    result[:, :, :3] *= 255 / np.maximum(alpha, 1)
-    opacity = np.clip((alpha / 255 - .24) / .70, 0, 1)
-    alpha[:] = 255 * opacity * opacity * (3 - 2 * opacity)
-    return Image.fromarray(np.rint(result).clip(0, 255).astype(np.uint8))
+
+def motion_poses(samples, seated, lean):
+    poses = np.column_stack((seated, lean))
+    tangents = PchipInterpolator(samples, poses).derivative()(samples)
+    # Both the lift and tilt start and end at rest.
+    tangents[[0, -1]] = 0
+    curve = CubicHermiteSpline(samples, poses, tangents)
+    return curve(np.arange(1, STANDING) / STANDING)
 
 
 def face_axes(corners):
@@ -181,6 +137,33 @@ def transfer_expression(standing, face, source_corners, target_corners, width_ra
     return Image.fromarray(np.rint(result).clip(0, 255).astype(np.uint8))
 
 
+def write_atlas(rising, sitting, expressions, destination, preview, *, durations):
+    if len(rising) != STANDING + 1 or len(sitting) != STANDING + 1 or len(expressions) != 4:
+        raise ValueError("The rendered atlas disagrees with the animation player")
+    timing_path = destination.with_suffix(".json")
+    if preview and preview.resolve() in (destination.resolve(), timing_path.resolve()):
+        raise ValueError("Save the preview separately from the atlas and its timing file")
+    frames = [*rising, *sitting[1:-1], *expressions[1:]]
+    for left, right in combinations(expressions, 2):
+        frames.extend(Image.blend(left, right, alpha) for alpha in (.25, .5, .75))
+    atlas = Image.new("RGB", (COLUMNS * SIZE, ((FRAME_COUNT + COLUMNS - 1) // COLUMNS) * SIZE))
+    for index, frame in enumerate(frames):
+        atlas.paste(frame, ((index % COLUMNS) * SIZE, (index // COLUMNS) * SIZE))
+    atlas.save(destination, optimize=True)
+    with destination.open("rb") as atlas_file:
+        digest = hashlib.file_digest(atlas_file, "sha256").hexdigest()
+    timing_path.write_text(json.dumps({
+        "atlas_sha256": digest,
+        "rise_seconds": durations[0],
+        "sit_seconds": durations[1],
+    }, indent=2) + "\n", encoding="utf-8")
+    if preview:
+        sequence = [*rising, *sitting[1:]]
+        delays = ([500] + [round(durations[0] * 1000 / STANDING)] * (STANDING - 1) + [700]
+                  + [round(durations[1] * 1000 / STANDING)] * (STANDING - 1) + [450])
+        sequence[0].save(preview, save_all=True, append_images=sequence[1:], duration=delays, loop=0)
+
+
 def render_atlas(destination: Path, preview: Path | None):
     plate = Image.open(ART / "office-v2.png").convert("RGBA")
     foreground_mask = Image.new("L", plate.size)
@@ -198,49 +181,27 @@ def render_atlas(destination: Path, preview: Path | None):
     def composite(character):
         return Image.alpha_composite(Image.alpha_composite(base, character), foreground)
 
-    poses = Image.open(ART / "poses-v2.png").convert("RGBA")
-    inbetweens = Image.open(ART / "poses-between.png").convert("RGBA")
-    actors = []
-    for key, intermediate in zip(POSES, BETWEEN_POSES, strict=True):
-        actors.extend((pose_layer(poses, key), pose_layer(inbetweens, intermediate)))
-    # The last intermediate and the standing key settle into the same final movement.
-    actors[-2], actors[-1] = actors[-1], actors[-2]
-    landmarks = np.array([points for _, points in actors])
-    for _ in range(2):
-        landmarks[1:-1] = .22 * landmarks[:-2] + .56 * landmarks[1:-1] + .22 * landmarks[2:]
-    trajectory = PchipInterpolator(np.arange(len(actors)), landmarks, axis=0)
-    grid = np.indices((SIZE, SIZE))[::-1].reshape(2, -1).T
-    frames = [composite(Image.fromarray(actors[0][0].astype(np.uint8)))]
-    for key, pair in enumerate(zip(actors, actors[1:], strict=False)):
-        for step in range(1 if key == 0 else 0, POSE_STEPS):
-            mix = step / POSE_STEPS
-            frames.append(composite(morph(*pair, grid, trajectory(key + mix), mix)))
-    frames.append(composite(Image.fromarray(actors[-1][0].astype(np.uint8))))
-    standing = frames[-1]
+    actor = actor_layer(Image.open(ART / "poses-v2.png").convert("RGBA"))
+    rig = ActorRig(actor)
+    seated = composite(rig.render(1, 0))
+    standing = composite(actor)
+    rise_poses = motion_poses(RISE_TIMES, 1 - np.asarray(RISE_LIFT), RISE_LEAN)
+    sit_poses = motion_poses(SIT_TIMES, SIT_DROP, SIT_LEAN)
+    rising = [seated, *(composite(rig.render(*pose)) for pose in rise_poses), standing]
+    sitting = [standing, *(composite(rig.render(*pose)) for pose in sit_poses), seated]
 
     faces = Image.open(ART / "mouths-v3.png").convert("RGB")
-    _, anchor, location, scale, _ = POSES[-1]
-    # Raw landmarks on the standing sprite. Viewer-right is higher.
-    neutral_corners = (np.array([(1268, 604), (1299, 601)]) - anchor) * scale + location
+    # Raw lip corners on the same actor texture used for standing and sitting.
+    neutral_corners = (np.array([(1268, 604), (1299, 601)]) - ACTOR_ANCHOR
+                       ) * ACTOR_SCALE + ACTOR_POSITION
+    expression_frames = [standing.convert("RGB")]
     for corners, width_ratio in (
-        (((315, 477), (520, 453)), .84),
-        (((1043, 481), (1240, 459)), .83),
-        (((1782, 471), (1946, 452)), .72),
+        (((315, 477), (520, 453)), .82),
+        (((1043, 481), (1240, 459)), .79),
+        (((1782, 471), (1946, 452)), .70),
     ):
-        frames.append(transfer_expression(standing, faces, corners, neutral_corners, width_ratio))
-    count = (len(actors) - 1) * POSE_STEPS + 1
-    expression_frames = [image.convert("RGB") for image in frames[count - 1:]]
-    for left, right in combinations(expression_frames, 2):
-        frames.extend(Image.blend(left, right, alpha) for alpha in (.25, .5, .75))
-
-    atlas = Image.new("RGB", (COLUMNS * SIZE, ((len(frames) + COLUMNS - 1) // COLUMNS) * SIZE))
-    for index, frame in enumerate(frames):
-        atlas.paste(frame, ((index % COLUMNS) * SIZE, (index // COLUMNS) * SIZE))
-    atlas.save(destination, optimize=True)
-    if preview:
-        sequence = ([frames[0]] * 22 + frames[1:count] + frames[count - 1:count + 3] * 10
-                    + list(reversed(frames[:count - 1])) + [frames[0]] * 16)
-        sequence[0].save(preview, save_all=True, append_images=sequence[1:], duration=20, loop=0)
+        expression_frames.append(transfer_expression(standing, faces, corners, neutral_corners, width_ratio))
+    write_atlas(rising, sitting, expression_frames, destination, preview, durations=MOTION_SECONDS)
 
 
 if __name__ == "__main__":
