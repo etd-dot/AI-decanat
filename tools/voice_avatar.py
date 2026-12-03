@@ -50,15 +50,22 @@ def expression_index(previous, current, progress):
     return TRANSITIONS_START + pair * 3 + quarter - 1
 
 
-class VoiceAvatar(tk.Label):
-    def __init__(self, parent, atlas_path):
-        super().__init__(parent, bg="#e8d4ad", borderwidth=0)
+class VoiceAvatar(tk.Canvas):
+    def __init__(self, parent, atlas_path, *, corner_color):
+        super().__init__(parent, width=SIZE, height=SIZE, bg=corner_color, highlightthickness=0)
         self.atlas = tk.PhotoImage(master=self, file=str(atlas_path))
         rows = (FRAME_COUNT + COLUMNS - 1) // COLUMNS
         if self.atlas.width() != COLUMNS * SIZE or self.atlas.height() != rows * SIZE:
             raise ValueError("Invalid dimensions for the 2D avatar atlas")
         self.picture = tk.PhotoImage(master=self, width=SIZE, height=SIZE)
-        self.config(image=self.picture)
+        self.create_image(0, 0, image=self.picture, anchor="nw")
+        # Mask the four corners without altering or resampling the animation frames.
+        radius = 17
+        edge = [(0, 0), (0, radius), (2, 8), (6, 4), (11, 1), (radius, 0)]
+        for offset_x, offset_y in ((0, 0), (SIZE, 0), (0, SIZE), (SIZE, SIZE)):
+            self.create_polygon([
+                (abs(offset_x - x), abs(offset_y - y)) for x, y in edge
+            ], fill=corner_color, outline="")
         self.rise_seconds, self.sit_seconds = motion_durations(atlas_path)
         self.position = 0.0
         self.clip = RISE_FRAMES

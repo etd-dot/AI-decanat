@@ -30,7 +30,7 @@ from decanat.knowledge import (
 from decanat.providers import ProviderError, Providers, codex_login, provider_identity
 from decanat.security import AdminAuth
 from decanat.session import Conversation, SessionError
-from decanat.speech import LocalSpeech
+from decanat.speech import LocalSpeech, sherpa_installed
 
 
 class Login(BaseModel):
@@ -104,6 +104,8 @@ def create_app(
     provider_proof = root / "provider-check.json"
     active_audio_test: tuple[str, asyncio.Task] | None = None
     runtime_fields = (
+        "asr_engine",
+        "sherpa_model_dir",
         "whisper_model_path",
         "whisper_use_gpu",
         "silero_model_path",
@@ -280,6 +282,7 @@ def create_app(
             "knowledge_error": knowledge_error,
             "admin_configured": auth.configured,
             "speech": speech.diagnostics(),
+            "asr_engine": speech.asr_engine,
             "mode": "voice" if settings.value.speech_enabled else "text_diagnostics",
             "audio_device_ready": audio_ready(),
             "audio_error": audio_error,
@@ -346,6 +349,11 @@ def create_app(
                     "Остановите приложение и перестройте индекс с новой моделью через CLI",
                 )
             audio = (body.input_device, body.output_device)
+            if body.asr_engine == "sherpa" and (
+                body.asr_engine != settings.value.asr_engine
+                or body.sherpa_model_dir != settings.value.sherpa_model_dir
+            ) and not sherpa_installed(body.sherpa_model_dir):
+                raise HTTPException(422, "Установите sherpa-onnx и локальную русскую модель")
             if (body.speech_enabled and any(audio)
                     and audio != (settings.value.input_device, settings.value.output_device)):
                 from decanat.audio_device import validate_audio_selection
@@ -371,7 +379,9 @@ def create_app(
         from decanat.audio_device import device_inventory
 
         return {**device_inventory(), "input_device": settings.value.input_device,
-                "output_device": settings.value.output_device}
+                "output_device": settings.value.output_device, "asr_engine": settings.value.asr_engine,
+                "sherpa_available": sherpa_installed(settings.value.sherpa_model_dir),
+                "active_asr_engine": speech.asr_engine}
 
     @app.get("/v1/admin/diagnostics", dependencies=[Depends(admin)])
     def diagnostics():

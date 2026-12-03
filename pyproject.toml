@@ -20,6 +20,7 @@ dependencies = [
 
 [project.optional-dependencies]
 models = ["sentence-transformers>=3,<6"]
+sherpa = ["sherpa-onnx==2.0.3"]
 speech = [
   "pywhispercpp>=1.3,<2",
   "torch>=2.5,<3",

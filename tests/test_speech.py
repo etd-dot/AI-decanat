@@ -1,5 +1,7 @@
 import asyncio
+import sys
 import threading
+from types import SimpleNamespace
 
 import pytest
 from decanat.config import SettingsStore
@@ -28,6 +30,67 @@ from decanat.tts_text import normalize_for_tts
 )
 def test_silero_receives_spoken_numbers(text, spoken):
     assert normalize_for_tts(text) == spoken
+
+
+async def test_sherpa_keeps_recognizer_warm_and_uses_a_fresh_stream(monkeypatch, tmp_path):
+    settings = SettingsStore(tmp_path)
+    settings.value.asr_engine = "sherpa"
+    settings.value.sherpa_model_dir = str(tmp_path)
+    for name in ("model.onnx", "tokens.txt"):
+        (tmp_path / name).touch()
+    instances, streams = [], []
+
+    class Stream:
+        finished = False
+
+        def accept_waveform(self, rate, samples):
+            assert rate == 8000 and len(samples) == 8800
+
+        def input_finished(self):
+            self.finished = True
+
+    class Recognizer:
+        @classmethod
+        def from_t_one_ctc(cls, **options):
+            assert options["sample_rate"] == 8000
+            instance = cls()
+            instances.append(instance)
+            return instance
+
+        def create_stream(self):
+            stream = Stream()
+            streams.append(stream)
+            return stream
+
+        def is_ready(self, stream):
+            assert stream.finished
+            return False
+
+        def get_result(self, stream):
+            return "кабинет сто один"
+
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", SimpleNamespace(OnlineRecognizer=Recognizer))
+    speech = LocalSpeech(settings)
+    for _ in range(2):
+        assert await speech.transcribe(bytes(9600), 48000) == "кабинет сто один"
+    assert len(instances) == 1 and len(streams) == 2
+
+
+async def test_sherpa_load_failure_falls_back_to_whisper(monkeypatch, tmp_path):
+    settings = SettingsStore(tmp_path)
+    settings.value.asr_engine = "sherpa"
+    speech = LocalSpeech(settings)
+    attempts = []
+
+    def broken(*args):
+        attempts.append(True)
+        raise RuntimeError("model failed")
+
+    monkeypatch.setattr(speech, "_transcribe_sherpa", broken)
+    monkeypatch.setattr(speech, "_transcribe_whisper", lambda *_args: "сто один")
+    for _ in range(2):
+        assert await speech.transcribe(bytes(3200), 16000) == "сто один"
+    assert attempts == [True] and speech.asr_engine == "whisper"
 
 
 def test_vad_preroll_and_silence_endpoint():

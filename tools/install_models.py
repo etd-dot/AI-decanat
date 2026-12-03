@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
+import tarfile
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -41,17 +44,42 @@ def download(url: str, path: Path, expected: str):
     return {"path": str(path), "url": url, "sha256": verify(path, expected)}
 
 
+def install_sherpa(model_root: Path, source: dict) -> dict:
+    directory = model_root / source["directory"]
+    if not directory.exists():
+        model_root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=model_root, prefix=".sherpa-") as folder:
+            stage = Path(folder)
+            archive = stage / "model.tar.bz2"
+            download(source["archive_url"], archive, source["archive_sha256"])
+            prepared = stage / directory.name
+            prepared.mkdir()
+            with tarfile.open(archive, "r:bz2") as model:
+                for name, digest in source["files"].items():
+                    member = model.getmember(f"{directory.name}/{name}")
+                    if not member.isfile():
+                        raise ValueError(f"В архиве отсутствует обычный файл {name}")
+                    with model.extractfile(member) as stream, (prepared / name).open("wb") as target:
+                        shutil.copyfileobj(stream, target)
+                    verify(prepared / name, digest)
+            prepared.rename(directory)
+    return {"path": str(directory), "files": {
+        name: verify(directory / name, digest) for name, digest in source["files"].items()
+    }}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--speech", action="store_true")
+    parser.add_argument("--sherpa", action="store_true")
     parser.add_argument("--embedding", action="store_true")
     parser.add_argument("--whisper-size", choices=["base", "small", "medium"], default="small")
     parser.add_argument("--configure", action="store_true")
     parser.add_argument("--data-dir", type=Path, default=ROOT / ".runtime")
     parser.add_argument("--model-dir", type=Path, default=ROOT / "models")
     args = parser.parse_args()
-    if not args.speech and not args.embedding:
-        parser.error("Specify --speech and/or --embedding")
+    if not (args.speech or args.sherpa or args.embedding):
+        parser.error("Specify --speech, --sherpa or --embedding")
     # The same lease also prevents two installers overwriting each other's manifest.
     try:
         with RuntimeLease(args.data_dir.resolve()):
@@ -124,6 +152,12 @@ def install(args):
             settings.value.embedding_revision = revision
             settings.value.dense_enabled = True
         print("BGE-M3 downloaded and hashed", flush=True)
+    if args.sherpa:
+        record["sherpa"] = install_sherpa(model_root, sources["sherpa"])
+        if args.configure:
+            settings.value.sherpa_model_dir = record["sherpa"]["path"]
+            settings.value.asr_engine = "sherpa"
+        print("Russian sherpa-onnx model downloaded and hashed", flush=True)
     model_root.mkdir(parents=True, exist_ok=True)
     write_private(record_path, json.dumps(record, ensure_ascii=False, indent=2) + "\n")
     if args.configure:

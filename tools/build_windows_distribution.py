@@ -160,7 +160,7 @@ def build(args):
     shutil.copy2(ROOT / ".tools/native/bin/decanat_audio.dll", output / "native/decanat_audio.dll")
     shutil.copytree(codex_source, output / "codex")
     (output / "tools").mkdir()
-    ui_tools = ("launch_voice.py", "voice_service.py", "voice_avatar.py",
+    ui_tools = ("launch_voice.py", "voice_service.py", "voice_avatar.py", "voice_theme.py",
                 "windows_kiosk_2d.ps1") if voice_only else ("launch.py",)
     for name in ("installed_desktop.py", "install_models.py", "model-sources.json", *ui_tools):
         shutil.copy2(ROOT / "tools" / name, output / "tools" / name)
@@ -173,6 +173,7 @@ def build(args):
         motion_timing = ROOT / "desktop/voice/avatar-atlas.json"
         if motion_timing.is_file():
             shutil.copy2(motion_timing, output / "desktop/voice" / motion_timing.name)
+        shutil.copytree(ROOT / "desktop/voice/fonts", output / "desktop/voice/fonts")
     else:
         print("Copying the verified Unreal desktop without debug symbols or authoring tools", flush=True)
         copy_avatar(source_avatar, output / "Avatar")

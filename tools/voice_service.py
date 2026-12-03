@@ -205,7 +205,7 @@ class VoiceService:
                     self.events.put(("audio_settings", await request("GET", "/v1/admin/audio-devices")))
                 elif action == "save_audio":
                     settings = await request("GET", "/v1/admin/settings")
-                    for field in ("input_device", "output_device"):
+                    for field in ("input_device", "output_device", "asr_engine"):
                         settings[field] = value[field]
                     result = await request("PUT", "/v1/admin/settings", json=settings)
                     self.events.put(("audio_settings", await request("GET", "/v1/admin/audio-devices")))

@@ -22,6 +22,8 @@ class Settings(StrictModel):
     embedding_model: str = "BAAI/bge-m3"
     embedding_revision: str = ""
     dense_enabled: bool = False
+    asr_engine: Literal["whisper", "sherpa"] = "whisper"
+    sherpa_model_dir: str = ""
     whisper_model_path: str = ""
     whisper_use_gpu: bool = False
     silero_model_path: str = ""

@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import importlib.util
+import logging
 import math
 import re
 import threading
@@ -13,6 +15,26 @@ import numpy as np
 
 from decanat.config import SettingsStore
 from decanat.tts_text import normalize_for_tts
+
+logger = logging.getLogger(__name__)
+
+
+def sherpa_installed(model_dir: str) -> bool:
+    return bool(
+        model_dir
+        and importlib.util.find_spec("sherpa_onnx") is not None
+        and all((Path(model_dir) / name).is_file() for name in ("model.onnx", "tokens.txt"))
+    )
+
+
+def pcm_floats(pcm: bytes, sample_rate: int, target_rate: int):
+    audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
+    if sample_rate != target_rate:
+        from scipy.signal import resample_poly
+
+        factor = math.gcd(sample_rate, target_rate)
+        audio = resample_poly(audio, target_rate // factor, sample_rate // factor)
+    return audio
 
 
 @dataclass
@@ -107,6 +129,9 @@ class LocalSpeech:
         self._tts_importer = None
         self._asr_path = ""
         self._asr_gpu = None
+        self._sherpa = None
+        self._sherpa_path = None
+        self._sherpa_failed_path = None
         self._tts_path = ""
         self._asr_lock = threading.Lock()
         self._tts_lock = threading.Lock()
@@ -132,34 +157,72 @@ class LocalSpeech:
         await self.transcribe(bytes(16000 * 2), 16000)
 
     def _transcribe(self, pcm: bytes, sample_rate: int, cancelled: threading.Event) -> str:
-        from pywhispercpp.model import Model
-
-        path = self._file(self.settings.value.whisper_model_path, "Whisper")
-        audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
-        if sample_rate != 16000:
-            from scipy.signal import resample_poly
-
-            factor = math.gcd(sample_rate, 16000)
-            audio = resample_poly(audio, 16000 // factor, sample_rate // factor).astype(np.float32)
+        configured = self.settings.value
         with self._asr_lock:
             if cancelled.is_set():
                 return ""
-            gpu = self.settings.value.whisper_use_gpu
-            if self._asr is None or self._asr_path != str(path) or self._asr_gpu != gpu:
-                self._asr = Model(
-                    str(path),
-                    context_params={"use_gpu": gpu},
-                    n_threads=4,
-                    language="ru",
-                    print_realtime=False,
-                    print_progress=False,
-                )
-                self._asr_path = str(path)
-                self._asr_gpu = gpu
-            segments = self._asr.transcribe(
-                audio, language="ru", no_context=True, abort_callback=cancelled.is_set
+            if configured.asr_engine == "sherpa" and configured.sherpa_model_dir != self._sherpa_failed_path:
+                try:
+                    return self._transcribe_sherpa(pcm, sample_rate, cancelled)
+                except (ImportError, OSError, RuntimeError, ValueError, AssertionError) as error:
+                    self._sherpa = None
+                    self._sherpa_failed_path = configured.sherpa_model_dir
+                    logger.warning("sherpa-onnx unavailable, switching to Whisper (%s)", type(error).__name__)
+            if cancelled.is_set():
+                return ""
+            return self._transcribe_whisper(pcm, sample_rate, cancelled)
+
+    @property
+    def asr_engine(self) -> str:
+        settings = self.settings.value
+        if settings.asr_engine == "sherpa" and settings.sherpa_model_dir == self._sherpa_failed_path:
+            return "whisper"
+        return settings.asr_engine
+
+    def _transcribe_sherpa(self, pcm: bytes, sample_rate: int, cancelled: threading.Event) -> str:
+        from sherpa_onnx import OnlineRecognizer
+
+        model_dir = self.settings.value.sherpa_model_dir
+        if not model_dir:
+            raise ValueError("Не задана папка русской модели sherpa-onnx")
+        directory = Path(model_dir)
+        if self._sherpa is None or self._sherpa_path != directory:
+            model = self._file(str(directory / "model.onnx"), "sherpa-onnx")
+            tokens = self._file(str(directory / "tokens.txt"), "словаря sherpa-onnx")
+            self._sherpa = OnlineRecognizer.from_t_one_ctc(
+                model=str(model), tokens=str(tokens), num_threads=4, sample_rate=8000,
             )
-            return " ".join(segment.text.strip() for segment in segments).strip()
+            self._sherpa_path = directory
+        stream = self._sherpa.create_stream()
+        samples = pcm_floats(pcm, sample_rate, 8000)
+        # T-one needs right context to decode the last syllable. Add it without waiting for input.
+        stream.accept_waveform(8000, np.pad(samples, (0, 8000)))
+        stream.input_finished()
+        while self._sherpa.is_ready(stream) and not cancelled.is_set():
+            self._sherpa.decode_stream(stream)
+        return "" if cancelled.is_set() else self._sherpa.get_result(stream).strip()
+
+    def _transcribe_whisper(self, pcm: bytes, sample_rate: int, cancelled: threading.Event) -> str:
+        from pywhispercpp.model import Model
+
+        path = self._file(self.settings.value.whisper_model_path, "Whisper")
+        audio = pcm_floats(pcm, sample_rate, 16000)
+        gpu = self.settings.value.whisper_use_gpu
+        if self._asr is None or self._asr_path != str(path) or self._asr_gpu != gpu:
+            self._asr = Model(
+                str(path),
+                context_params={"use_gpu": gpu},
+                n_threads=4,
+                language="ru",
+                print_realtime=False,
+                print_progress=False,
+            )
+            self._asr_path = str(path)
+            self._asr_gpu = gpu
+        segments = self._asr.transcribe(
+            audio, language="ru", no_context=True, abort_callback=cancelled.is_set
+        )
+        return " ".join(segment.text.strip() for segment in segments).strip()
 
     async def synthesize(self, text: str) -> Audio:
         cancelled = threading.Event()
@@ -212,8 +275,6 @@ class LocalSpeech:
         return Audio(b"".join(chunks), 48000, tuple(marks))
 
     def diagnostics(self) -> dict:
-        import importlib.util
-
         return {
             "whisper_library": importlib.util.find_spec("pywhispercpp") is not None,
             "torch_library": importlib.util.find_spec("torch") is not None,
