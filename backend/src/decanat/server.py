@@ -16,6 +16,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 
+from decanat.codex_runtime import CodexRuntime
 from decanat.config import RuntimeLease, Settings, SettingsStore, write_private
 from decanat.contracts import ClientCommand
 from decanat.journal import Journal
@@ -87,8 +88,9 @@ def create_app(
     kb = conversation.kb if conversation else KnowledgeStore(root, encoder)
     journal = conversation.journal if conversation else Journal(root)
     speech = LocalSpeech(settings)
+    codex_runtime = None if conversation else CodexRuntime(settings)
     controller = conversation or Conversation(
-        settings, kb, Providers(settings), journal, speech=speech
+        settings, kb, Providers(settings, codex=codex_runtime), journal, speech=speech
     )
     auth = AdminAuth(root)
     controller_lock = asyncio.Lock()
@@ -182,8 +184,12 @@ def create_app(
                         if audio_agent:
                             await audio_agent.close()
                     finally:
-                        if published:
-                            await asyncio.to_thread(connection_file.unlink, missing_ok=True)
+                        try:
+                            if codex_runtime:
+                                await codex_runtime.close()
+                        finally:
+                            if published:
+                                await asyncio.to_thread(connection_file.unlink, missing_ok=True)
 
     app = FastAPI(
         title="ИИ-деканат: локальный backend",

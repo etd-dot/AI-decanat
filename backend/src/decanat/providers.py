@@ -136,6 +136,24 @@ def codex_environment() -> dict[str, str]:
     return {key: value for key, value in os.environ.items() if key.casefold() in allowed_folded}
 
 
+def codex_config() -> dict[str, bool | str | dict]:
+    return {
+        "features.shell_tool": False,
+        "features.unified_exec": False,
+        "features.code_mode.enabled": False,
+        "features.apps": False,
+        "features.plugins": False,
+        "features.browser_use": False,
+        "features.computer_use": False,
+        "features.hooks": False,
+        "features.memories": False,
+        "features.view_image": False,
+        "web_search": "disabled",
+        "mcp_servers": {},
+        "approval_policy": "never",
+    }
+
+
 async def codex_login(binary: str) -> None:
     executable = shutil.which(binary)
     if not executable:
@@ -187,22 +205,8 @@ class CodexProvider:
                 "--output-last-message",
                 str(output),
             ]
-            configs = {
-                "features.shell_tool": False,
-                "features.unified_exec": False,
-                "features.code_mode.enabled": False,
-                "features.apps": False,
-                "features.plugins": False,
-                "features.browser_use": False,
-                "features.computer_use": False,
-                "features.hooks": False,
-                "features.memories": False,
-                "features.view_image": False,
-                "web_search": "disabled",
-                "mcp_servers": {},
-                "approval_policy": "never",
-                "developer_instructions": INSTRUCTIONS,
-            }
+            configs = codex_config()
+            configs["developer_instructions"] = INSTRUCTIONS
             effort = self.settings.value.codex_reasoning_effort or (
                 "low" if not self.settings.value.codex_model else ""
             )
