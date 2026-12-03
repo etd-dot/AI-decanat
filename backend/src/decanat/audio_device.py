@@ -14,6 +14,10 @@ import numpy as np
 from decanat.contracts import State
 from decanat.speech import EndpointDetector, SileroVAD
 
+ECHO_TAIL_SECONDS = .24
+SPEECH_FRAME_FADE_SECONDS = .04
+LINEAR_AEC_WEIGHT = .85
+
 
 def stream_devices(input_device, output_device, sd):
     """Prefer the Windows default WASAPI endpoints without overriding staff choices.
@@ -117,6 +121,10 @@ class EchoCanceller:
         ]
         self.dll.decanat_apm_process.restype = ctypes.c_int
         self.dll.decanat_apm_destroy.argtypes = [ctypes.c_void_p]
+        self._speech_frame = getattr(self.dll, "decanat_apm_speech_frame", None)
+        if self._speech_frame:
+            self._speech_frame.argtypes = [ctypes.c_void_p, pointer, ctypes.c_float, pointer]
+            self._speech_frame.restype = ctypes.c_int
         self.handle = self.dll.decanat_apm_create()
         if not self.handle:
             raise RuntimeError("Не удалось создать WebRTC AEC")
@@ -133,6 +141,15 @@ class EchoCanceller:
         if result:
             raise RuntimeError(f"WebRTC Audio Processing: {result}")
         return bytes(clean)
+
+    def speech_frame(self, clean: bytes, weight: float) -> bytes:
+        if not self._speech_frame or not self.handle:
+            return clean
+        source = (ctypes.c_int16 * 160).from_buffer_copy(clean)
+        speech = (ctypes.c_int16 * 160)()
+        if self._speech_frame(self.handle, source, weight, speech):
+            return clean
+        return bytes(speech)
 
     def close(self):
         if self.handle:
@@ -159,6 +176,7 @@ class AudioDeviceAgent:
         self._mark_cursor = 0
         self._input_peak: int | None = None
         self._output_test: asyncio.Event | None = None
+        self._speech_echo_until = float("-inf")
         self._frames: asyncio.Queue = asyncio.Queue(maxsize=200)
         self._stream = None
         self._tasks = []
@@ -167,7 +185,7 @@ class AudioDeviceAgent:
         self._closing = False
         self._failed = False
 
-    def _enqueue(self, session_id: str | None, frame: bytes):
+    def _enqueue(self, session_id: str | None, frame: bytes, speech_frame: bytes | None = None):
         if self._closing or self._failed:
             return
         if self._frames.full():
@@ -175,7 +193,7 @@ class AudioDeviceAgent:
             while not self._frames.empty():
                 self._frames.get_nowait()
             self._frames.put_nowait(None)
-        self._frames.put_nowait((session_id, frame))
+        self._frames.put_nowait((session_id, frame, speech_frame if speech_frame is not None else frame))
 
     def _fail(self):
         if self._closing or self._failed:
@@ -210,6 +228,8 @@ class AudioDeviceAgent:
             self._cursor += len(chunk)
             rendered = chunk.ljust(960, b"\x00")
             outdata[:] = rendered
+            if chunk and self._turn_id is not None:
+                self._speech_echo_until = max(timing.currentTime, timing.outputBufferDacTime) + ECHO_TAIL_SECONDS
             if chunk and self._output_test is not None and self._cursor >= len(self._pcm):
                 done, self._output_test = self._output_test, None
                 self._pcm = b""
@@ -246,10 +266,16 @@ class AudioDeviceAgent:
         )
         try:
             clean = self.apm.process(bytes(indata), rendered, delay)
+            echo_tail = self._speech_echo_until - timing.currentTime
+            if captured_session is not None and echo_tail > 0:
+                weight = LINEAR_AEC_WEIGHT * min(1., echo_tail / SPEECH_FRAME_FADE_SECONDS)
+                speech_frame = self.apm.speech_frame(clean, weight)
+            else:
+                speech_frame = clean
         except (RuntimeError, ValueError):
             self.loop.call_soon_threadsafe(self._fail)
             return
-        self.loop.call_soon_threadsafe(self._enqueue, captured_session, clean)
+        self.loop.call_soon_threadsafe(self._enqueue, captured_session, clean, speech_frame)
 
     def _schedule_finished(self, turn_id, delay):
         self.loop.call_later(delay, self.controller.playback_finished, turn_id)
@@ -363,11 +389,13 @@ class AudioDeviceAgent:
 
     async def _recognition(self):
         pending = bytearray()
+        pending_speech = bytearray()
         pending_session = None
         while True:
             item = await self._frames.get()
             if item is None:
                 pending.clear()
+                pending_speech.clear()
                 self.detector.reset()
                 self.vad.reset()
                 if self.controller.active:
@@ -375,27 +403,34 @@ class AudioDeviceAgent:
                         "clarify", text="Аудио прервалось. Повторите вопрос, пожалуйста."
                     )
                 continue
-            session_id, cleaned = item
+            session_id, cleaned, speech_frame = item
             if not self.controller.active or session_id != self.controller.session_id:
                 pending.clear()
+                pending_speech.clear()
                 self.detector.reset()
                 continue
             if pending_session != session_id:
                 pending.clear()
+                pending_speech.clear()
                 self.detector.reset()
                 self.vad.reset()
                 pending_session = session_id
             pending.extend(cleaned)
+            pending_speech.extend(speech_frame)
             while len(pending) >= 1024:
                 frame = bytes(pending[:1024])
+                speech_pcm = bytes(pending_speech[:1024])
                 del pending[:1024]
+                del pending_speech[:1024]
                 if not self.controller.active:
                     self.detector.reset()
                     continue
                 probability = self.vad.probability(
                     np.frombuffer(frame, dtype="<i2").astype(np.float32) / 32768
                 )
-                started, utterance = self.detector.feed(frame, probability)
+                # Only the strongly cleaned signal can trigger recording. Whisper
+                # receives the less attenuated speech, including buffered onset.
+                started, utterance = self.detector.feed(speech_pcm, probability)
                 if started:
                     await self.controller.interrupt()
                 if self.detector.active:

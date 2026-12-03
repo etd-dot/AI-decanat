@@ -6,4 +6,8 @@ if host_machine.system() == 'windows' and meson.get_compiler('cpp').get_id() == 
 endif
 upstream = subproject('webrtc-audio-processing-1.3')
 apm = upstream.get_variable('audio_processing_dep')
-shared_library('decanat_audio', 'src/apm.cpp', dependencies: apm, install: true)
+# Match the pinned library's configuration when including its internal AEC3 header.
+aec_flags = upstream.get_variable('platform_cflags') + upstream.get_variable('os_cflags') + \
+  upstream.get_variable('arch_cflags') + upstream.get_variable('apm_flags')
+shared_library('decanat_audio', 'src/apm.cpp', dependencies: apm,
+  cpp_args: aec_flags + ['-DNDEBUG', '-DDECANAT_LINEAR_AEC'], install: true)

@@ -103,6 +103,7 @@ def agent_for(controller):
     agent._turn_id = "old-turn"
     agent._input_peak = None
     agent._output_test = None
+    agent._speech_echo_until = float("-inf")
     agent.ready = True
     agent.detector = EndpointDetector()
     agent.vad = VAD()
@@ -161,6 +162,38 @@ async def test_audio_captured_for_previous_student_is_discarded(controller):
     await controller.finish()
 
 
+async def test_barge_in_uses_clean_vad_and_keeps_recovered_onset(controller, monkeypatch):
+    controller.start()
+    controller.avatar_ready()
+    agent = agent_for(controller)
+    agent.detector = EndpointDetector(minimum_ms=64, silence_ms=64)
+    silence = bytes(1024)
+    onset = b"\x02\x00" * 512
+    speech = b"\x01\x00" * 512
+    audio_ready = asyncio.Event()
+    received = []
+
+    async def record(pcm, rate):
+        received.append((pcm, rate))
+        audio_ready.set()
+
+    monkeypatch.setattr(controller, "audio", record)
+    monkeypatch.setattr(agent.vad, "probability", lambda frame: float(bool(frame[0])))
+    frames = [(silence, onset), (speech, speech), (speech, speech), (silence, silence), (silence, silence)]
+    for clean, for_asr in frames:
+        agent._enqueue(controller.session_id, clean, for_asr)
+
+    task = asyncio.create_task(agent._recognition())
+    try:
+        await asyncio.wait_for(audio_ready.wait(), timeout=2)
+        assert received == [(onset + speech * 2 + silence * 2, 16000)]
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+        await controller.finish()
+
+
 async def test_overflow_discards_broken_utterance_instead_of_splicing_audio(controller):
     agent = agent_for(controller)
     for _ in range(200):
@@ -168,7 +201,7 @@ async def test_overflow_discards_broken_utterance_instead_of_splicing_audio(cont
     agent._enqueue("session", b"new")
     assert agent._frames.qsize() == 2
     assert await agent._frames.get() is None
-    assert await agent._frames.get() == ("session", b"new")
+    assert await agent._frames.get() == ("session", b"new", b"new")
 
 
 async def test_audio_failure_mutes_pending_playback_and_ends_session(controller):
@@ -222,6 +255,27 @@ def test_completed_text_is_reported_after_dac_time_not_when_pcm_is_queued(contro
     assert delay == pytest.approx(0.06)
     assert callback == controller.playback_progress
     assert args == ("turn", 9)
+
+
+async def test_audio_callback_preserves_speech_during_playback_and_echo_tail(controller):
+    controller.start()
+    controller.avatar_ready()
+    agent = agent_for(controller)
+    agent.loop = asyncio.get_running_loop()
+    agent._pcm = bytes(960)
+    agent._cursor = agent._mark_cursor = 0
+    agent._marks = []
+    clean = bytes(320)
+    recovered = b"\x01\x00" * 160
+    agent.apm = SimpleNamespace(process=lambda *args: clean, speech_frame=lambda *args: recovered)
+
+    for now in (10., 10.1, 10.5):
+        timing = SimpleNamespace(outputBufferDacTime=now, currentTime=now, inputBufferAdcTime=now)
+        agent._callback(bytes(960), bytearray(960), 480, timing, None)
+
+    captured = [await asyncio.wait_for(agent._frames.get(), timeout=1) for _ in range(3)]
+    assert captured == [(controller.session_id, clean, frame) for frame in (recovered, recovered, clean)]
+    await controller.finish()
 
 
 async def test_staff_audio_diagnostics_use_same_stream_and_clear_buffers(controller):
