@@ -17,6 +17,7 @@ class Settings(StrictModel):
     provider_timeout: int = Field(default=60, ge=10, le=180)
     codex_binary: str = "codex"
     codex_model: str = ""
+    codex_reasoning_effort: str = ""
     api_model: str = ""
     embedding_model: str = "BAAI/bge-m3"
     embedding_revision: str = ""

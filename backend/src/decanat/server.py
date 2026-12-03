@@ -26,7 +26,7 @@ from decanat.knowledge import (
     SentenceEncoder,
     pack_directory,
 )
-from decanat.providers import ProviderError, Providers, codex_login
+from decanat.providers import ProviderError, Providers, codex_login, provider_identity
 from decanat.security import AdminAuth
 from decanat.session import Conversation, SessionError
 from decanat.speech import LocalSpeech
@@ -114,19 +114,11 @@ def create_app(
     )
     startup_settings = settings.snapshot()
 
-    def provider_identity() -> dict:
-        value = settings.value
-        return (
-            {"provider": "codex", "binary": value.codex_binary, "model": value.codex_model}
-            if value.provider == "codex"
-            else {"provider": "api", "model": value.api_model}
-        )
-
     def provider_ready() -> bool:
         if controller.providers.known_error():
             return False
         try:
-            return json.loads(provider_proof.read_text(encoding="utf-8")) == provider_identity()
+            return json.loads(provider_proof.read_text(encoding="utf-8")) == provider_identity(settings.value)
         except (OSError, ValueError):
             return False
 
@@ -356,9 +348,9 @@ def create_app(
                     validate_audio_selection(*audio)
                 except ValueError as exc:
                     raise HTTPException(422, str(exc)) from exc
-            previous_provider = provider_identity()
+            previous_provider = provider_identity(settings.value)
             settings.save(body)
-            if provider_identity() != previous_provider:
+            if provider_identity(settings.value) != previous_provider:
                 provider_proof.unlink(missing_ok=True)
             restart_required = any(
                 getattr(body, key) != startup_settings[key] for key in runtime_fields
@@ -538,7 +530,7 @@ def create_app(
                 raise HTTPException(504, "Сервис не ответил вовремя. Повторите проверку") from exc
             except Exception as exc:
                 raise HTTPException(503, "Не удалось выполнить проверку сервиса") from exc
-            write_private(provider_proof, json.dumps(provider_identity()))
+            write_private(provider_proof, json.dumps(provider_identity(settings.value)))
         return {"ok": True}
 
     @app.post("/v1/admin/provider-reset", dependencies=[Depends(admin)])

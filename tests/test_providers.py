@@ -1,10 +1,17 @@
 import asyncio
 
 import pytest
-from decanat.providers import CodexProvider, ProviderError, Providers, classify_error
+from decanat.providers import (
+    CodexProvider,
+    ProviderError,
+    Providers,
+    classify_error,
+    provider_identity,
+)
 
 
-async def test_cancellation_terminates_subprocess(controller, monkeypatch):
+@pytest.mark.parametrize(("model", "effort"), [("", ""), ("configured-model", "low")])
+async def test_cancellation_terminates_subprocess(controller, monkeypatch, model, effort):
     terminated = []
 
     class Process:
@@ -31,6 +38,8 @@ async def test_cancellation_terminates_subprocess(controller, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "must-not-go-to-subscription-mode")
     monkeypatch.setenv("SYSTEMROOT", "C:\\Windows")
     monkeypatch.setenv("SYSTEMDRIVE", "C:")
+    controller.settings.value.codex_model = model
+    controller.settings.value.codex_reasoning_effort = effort
     adapter = CodexProvider(controller.settings)
     task = asyncio.create_task(adapter.generate("справка", [], []))
     await asyncio.sleep(0.01)
@@ -43,6 +52,10 @@ async def test_cancellation_terminates_subprocess(controller, monkeypatch):
     assert "features.shell_tool=false" in args
     assert "features.view_image=false" in args
     assert 'web_search="disabled"' in args
+    assert 'model_reasoning_effort="low"' in args
+    if model:
+        assert args[args.index("--model") + 1] == model
+        assert provider_identity(controller.settings.value)["reasoning_effort"] == effort
     assert "OPENAI_API_KEY" not in captured["env"]
     assert captured["env"]["SYSTEMROOT"] == "C:\\Windows"
     assert captured["env"]["SYSTEMDRIVE"] == "C:"

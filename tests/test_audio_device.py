@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from decanat.audio_device import (
+    CAPTURE_QUEUE_BLOCKS,
     AudioDeviceAgent,
     device_inventory,
     stream_devices,
@@ -96,7 +97,7 @@ def agent_for(controller):
     # No microphone or inference model is opened by logic tests.
     agent = object.__new__(AudioDeviceAgent)
     agent.controller = controller
-    agent._frames = asyncio.Queue(maxsize=200)
+    agent._frames = asyncio.Queue(maxsize=CAPTURE_QUEUE_BLOCKS)
     agent._closing = agent._failed = False
     agent._lock = threading.Lock()
     agent._pcm = b"queued audio"
@@ -196,12 +197,57 @@ async def test_barge_in_uses_clean_vad_and_keeps_recovered_onset(controller, mon
 
 async def test_overflow_discards_broken_utterance_instead_of_splicing_audio(controller):
     agent = agent_for(controller)
-    for _ in range(200):
+    for _ in range(agent._frames.maxsize):
         agent._enqueue("session", b"old")
     agent._enqueue("session", b"new")
     assert agent._frames.qsize() == 2
     assert await agent._frames.get() is None
     assert await agent._frames.get() == ("session", b"new", b"new")
+
+
+async def test_capture_preserves_question_while_reply_cancellation_is_delayed(controller, monkeypatch):
+    controller.start()
+    controller.avatar_ready()
+    agent = agent_for(controller)
+    cancellation_started = asyncio.Event()
+    reply_cancelled = asyncio.Event()
+    audio_ready = asyncio.Event()
+    received = []
+
+    async def interrupt():
+        cancellation_started.set()
+        await reply_cancelled.wait()
+        return True
+
+    async def record(pcm, rate):
+        received.append((pcm, rate))
+        audio_ready.set()
+
+    monkeypatch.setattr(controller, "interrupt", interrupt)
+    monkeypatch.setattr(controller, "audio", record)
+    monkeypatch.setattr(agent.vad, "probability", lambda frame: float(bool(frame[0])))
+    onset = b"\x01\x00" * 160
+    speech = b"\x02\x00" * 160
+    for _ in range(16):
+        agent._enqueue(controller.session_id, onset)
+    task = asyncio.create_task(agent._recognition())
+    try:
+        await asyncio.wait_for(cancellation_started.wait(), timeout=1)
+        # Replay 2.7 seconds of speech and the following silence while handling waits.
+        for _ in range(270):
+            agent._enqueue(controller.session_id, speech)
+        for _ in range(70):
+            agent._enqueue(controller.session_id, bytes(320))
+        reply_cancelled.set()
+        await asyncio.wait_for(audio_ready.wait(), timeout=1)
+        (pcm, rate), = received
+        assert rate == 16000
+        assert pcm.startswith(onset * 16 + speech * 270)
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+        await controller.finish()
 
 
 async def test_audio_failure_mutes_pending_playback_and_ends_session(controller):

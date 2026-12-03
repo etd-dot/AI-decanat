@@ -17,6 +17,8 @@ from decanat.speech import EndpointDetector, SileroVAD
 ECHO_TAIL_SECONDS = .24
 SPEECH_FRAME_FADE_SECONDS = .04
 LINEAR_AEC_WEIGHT = .85
+# Capture arrives every 10 ms and continues while a cancelled reply shuts down.
+CAPTURE_QUEUE_BLOCKS = 500
 
 
 def stream_devices(input_device, output_device, sd):
@@ -177,7 +179,7 @@ class AudioDeviceAgent:
         self._input_peak: int | None = None
         self._output_test: asyncio.Event | None = None
         self._speech_echo_until = float("-inf")
-        self._frames: asyncio.Queue = asyncio.Queue(maxsize=200)
+        self._frames: asyncio.Queue = asyncio.Queue(maxsize=CAPTURE_QUEUE_BLOCKS)
         self._stream = None
         self._tasks = []
         self._queue = None
