@@ -374,6 +374,7 @@ class VoiceWindow:
                     self.avatar.reset()
                 elif self.state in {"listening", "sitting_down"}:
                     self.avatar.stop_speech()
+                self.avatar.set_engagement(self.state)
             elif name == "avatar":
                 session = event["session_id"]
                 self.avatar.move(data["action"] == "stand", lambda: self.service.send(
@@ -381,6 +382,8 @@ class VoiceWindow:
                 ))
             elif name == "mouth_track":
                 self.avatar.prepare_speech(event["turn_id"], data["shapes"], data["step"])
+            elif name == "mouth_refine":
+                self.avatar.refine_speech(event["turn_id"], data["shapes"], data["step"])
             elif name == "playback_clock":
                 self.avatar.start_speech(event["turn_id"], data["starts_at"])
             elif name == "playback_stop":

@@ -19,6 +19,8 @@ $env:DECANAT_INSTALLER_ROOT = Join-Path (Get-Location) dist/installer-2d
 
 Для разработки можно установить дополнительный распознаватель командой `uv sync --extra speech --extra models --extra sherpa`. Команда `uv run python tools/install_models.py --sherpa --configure --data-dir <профиль>` скачивает русскую модель T-one, проверяет её файлы и выбирает sherpa-onnx в указанном профиле. Укажите `--model-dir <каталог моделей>`, чтобы сохранить модель на нужном диске. Настройки распознавания находятся во вкладке «Звук» и применяются после перезапуска 2D.
 
+Фонетическую артикуляцию включает локальный [Rhubarb Lip Sync](https://github.com/DanielSWolf/rhubarb-lip-sync). Для сборки установите его командой `python tools/install_rhubarb_runtime.py --output <каталог>` и добавьте `--rhubarb-runtime <каталог>` к команде сборки 2D. В уже установленном приложении укажите `<каталог приложения>/rhubarb` как каталог установки. При отсутствии Rhubarb используется артикуляция по звуковому сигналу.
+
 ## История поставки 3D
 
 Разработческий комплект для Windows 11 x64 содержит настоящий packaged Unreal-аватар, локальный Python runtime 3.12.16, 81 runtime-пакет из установленного lockfile-окружения, WebRTC AEC DLL, локальные модели Whisper/Silero/BGE-M3 и отдельный официальный Codex 0.166.0. Python, Unreal Editor, VS Code и Visual Studio со стороны получателя не требуются. Совместимые NVIDIA GPU/драйвер и вход сотрудника в сервис ответов остаются необходимыми.

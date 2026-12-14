@@ -19,6 +19,11 @@ import numpy as np
 from decanat.config import RuntimeLease
 from websockets.asyncio.client import connect
 
+if __package__:
+    from .voice_lipsync import phonetic_track
+else:
+    from voice_lipsync import phonetic_track
+
 
 def mouth_track(pcm: bytes, sample_rate: int) -> tuple[list[int], float]:
     """Use 40 ms PCM windows to distinguish silence and three degrees of articulation."""
@@ -46,6 +51,7 @@ class VoiceService:
     def __init__(self, data: Path, demo: Path) -> None:
         self.data = data
         self.demo = demo
+        self.rhubarb = Path(__file__).resolve().parents[1] / "rhubarb" / "rhubarb.exe"
         self.events = queue.SimpleQueue()
         self.commands = queue.SimpleQueue()
         self.stopped = threading.Event()
@@ -129,18 +135,52 @@ class VoiceService:
             connection_file.unlink(missing_ok=True)
 
     async def _read(self, ws) -> None:
-        async for message in ws:
-            event = json.loads(message)
-            kind = event["kind"]
-            if kind == "speech":
-                data = event["payload"]
-                shapes, step = mouth_track(base64.b64decode(data["audio_b64"]), data["sample_rate"])
-                self.events.put(("mouth_track", {**event, "payload": {"shapes": shapes, "step": step}}))
-                await ws.send(json.dumps({
-                    "type": "face_ready", "session_id": event["session_id"], "turn_id": event["turn_id"],
-                }))
-            elif kind != "playback_start":
-                self.events.put((kind, event))
+        pending = None
+
+        async def cancel_analysis():
+            nonlocal pending
+            if pending is not None:
+                task, pending = pending, None
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+        try:
+            async for message in ws:
+                event = json.loads(message)
+                kind = event["kind"]
+                if kind == "speech":
+                    data = event["payload"]
+                    pcm = base64.b64decode(data["audio_b64"])
+                    sample_rate = data["sample_rate"]
+                    shapes, step = mouth_track(pcm, sample_rate)
+                    phonetic = bool(shapes) and self.rhubarb.is_file()
+                    if phonetic:
+                        shapes = [shape for shape in shapes for _ in range(2)]
+                        step /= 2
+                    self.events.put(("mouth_track", {
+                        **event, "payload": {"shapes": shapes, "step": step},
+                    }))
+                    await ws.send(json.dumps({
+                        "type": "face_ready", "session_id": event["session_id"], "turn_id": event["turn_id"],
+                    }))
+                    await cancel_analysis()
+                    pending = (
+                        asyncio.create_task(self._refine_mouth(event, pcm, sample_rate, step, len(shapes)))
+                        if phonetic else None
+                    )
+                elif kind != "playback_start":
+                    self.events.put((kind, event))
+                    if kind in {"playback_stop", "cleared"}:
+                        await cancel_analysis()
+        finally:
+            await cancel_analysis()
+
+    async def _refine_mouth(self, event, pcm, sample_rate, step, count):
+        shapes = await phonetic_track(self.rhubarb, pcm, sample_rate, step, count)
+        if shapes is not None:
+            self.events.put(("mouth_refine", {
+                **event, "payload": {"shapes": shapes, "step": step},
+            }))
 
     async def _commands(self, http, ws, reader, setup_token: str) -> None:
         admin_token = ""

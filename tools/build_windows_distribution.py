@@ -22,6 +22,11 @@ from pathlib import Path
 from packaging.markers import default_environment
 from packaging.requirements import Requirement
 
+if __package__:
+    from .install_rhubarb_runtime import verify_runtime as verify_rhubarb
+else:
+    from install_rhubarb_runtime import verify_runtime as verify_rhubarb
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -130,6 +135,10 @@ def build(args):
     if not args.development:
         raise ValueError("Production release qualification is incomplete; only --development can be built")
     voice_only = args.presentation == "2d"
+    rhubarb_dir = getattr(args, "rhubarb_runtime", None)
+    if rhubarb_dir and not voice_only:
+        raise ValueError("Rhubarb is used by the 2D presentation")
+    rhubarb_release = verify_rhubarb(rhubarb_dir) if rhubarb_dir else None
     avatar_proof = {}
     if not voice_only:
         source_avatar = ROOT / ".runtime/unreal/package-with-ace/Windows"
@@ -160,7 +169,7 @@ def build(args):
     shutil.copy2(ROOT / ".tools/native/bin/decanat_audio.dll", output / "native/decanat_audio.dll")
     shutil.copytree(codex_source, output / "codex")
     (output / "tools").mkdir()
-    ui_tools = ("launch_voice.py", "voice_service.py", "voice_avatar.py", "voice_theme.py",
+    ui_tools = ("launch_voice.py", "voice_service.py", "voice_lipsync.py", "voice_avatar.py", "voice_face.py", "voice_theme.py",
                 "windows_kiosk_2d.ps1") if voice_only else ("launch.py",)
     for name in ("installed_desktop.py", "install_models.py", "model-sources.json", *ui_tools):
         shutil.copy2(ROOT / "tools" / name, output / "tools" / name)
@@ -173,7 +182,15 @@ def build(args):
         motion_timing = ROOT / "desktop/voice/avatar-atlas.json"
         if motion_timing.is_file():
             shutil.copy2(motion_timing, output / "desktop/voice" / motion_timing.name)
+        face_atlas = ROOT / "desktop/voice/avatar-atlas-face.png"
+        if face_atlas.is_file():
+            shutil.copy2(face_atlas, output / "desktop/voice" / face_atlas.name)
         shutil.copytree(ROOT / "desktop/voice/fonts", output / "desktop/voice/fonts")
+        if rhubarb_release:
+            for name in (*rhubarb_release["files"], "runtime.json"):
+                target = output / "rhubarb" / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(rhubarb_dir / name, target)
     else:
         print("Copying the verified Unreal desktop without debug symbols or authoring tools", flush=True)
         copy_avatar(source_avatar, output / "Avatar")
@@ -218,6 +235,8 @@ def build(args):
         "account_data_copied": False, "production_settings_copied": False,
         "development_tools_required_on_target": False,
     }
+    if rhubarb_release:
+        report["rhubarb_version"] = rhubarb_release["version"]
     (output / "distribution.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"Self-contained development payload: {output}", flush=True)
 
@@ -230,6 +249,7 @@ def main():
     parser.add_argument("--cxx", default="cl")
     parser.add_argument("--runtime-report", type=Path, help="Fresh report from verify_packaged_motion.py")
     parser.add_argument("--presentation", choices=("3d", "2d"), default="3d")
+    parser.add_argument("--rhubarb-runtime", type=Path, help="Verified directory from install_rhubarb_runtime.py")
     args = parser.parse_args()
     build(args)
 

@@ -1,5 +1,21 @@
 {
-  "atlas_sha256": "cba3064ded1b5176b4a2f7aea01add57777e011571cb58f9582f74bd9678abf4",
-  "rise_seconds": 2.24,
-  "sit_seconds": 2.14
+  "atlas_sha256": "57065392f75fc38db3432dd9ce82cbf8a0022cd11ac4b5d5c19ed3e48bb32a6c",
+  "rise_seconds": 1.15,
+  "sit_seconds": 1.84,
+  "look_frames": 70,
+  "idle_frames": 0,
+  "idle_frame_seconds": 0.04,
+  "mouth_shapes": 6,
+  "face": {
+    "sha256": "b39503cf2994613a673f37865d8f6f0ed65df428e277a228c3498ca1f0242194",
+    "region": [
+      215,
+      72,
+      77,
+      39
+    ],
+    "blink_frames": 9,
+    "attention_frames": 0,
+    "frame_seconds": 0.04
+  }
 }
